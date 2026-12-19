@@ -1,7 +1,6 @@
 package com.zeyad.iosliquidnotifications
 
 import android.content.Context
-import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.Outline
@@ -9,6 +8,7 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -22,16 +22,14 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 
 /**
- * HyperLight-friendly iOS 27 Notification Styler for HyperOS 4 SystemUI:
- * - Preserves HyperLight's native GPU Liquid Glass blur underneath (NEVER paints opaque white!)
- * - Adds crisp 24dp continuous squircle corners + iOS 27 optical specular rim foreground overlay
- * - Auto-detects light/dark text luminance so text & action buttons NEVER vanish
- * - Squircle-clips ONLY the primary app icon (fixes overlapping badge/icon bug)
- * - Clean iOS 27 typography: 14.5sp semi-bold title, 13.5sp regular body, 12sp top-right timestamp
+ * Clean HyperOS 4 + HyperLight-native iOS 27 Notification Styler (v1.2):
+ * - NEVER sets row.foreground or overrides row.outlineProvider on ExpandableNotificationRow
+ *   (completely eliminates middle overlap lines & restores 100% smooth native bottom collapse!)
+ * - Compact iPhone-style Heads-Up Banner: when pinned/heads-up, shrinks to sleek 2-line iOS
+ *   floating pill (hides action buttons while floating, 94% compact width, tight padding)
+ * - Clean iOS 27 typography, squircle primary app icon, hidden expand chevron, adaptive glass pills
  */
 object Ios27SystemUiHook {
-
-    private const val TAG_RIM_HASH = 0x7F122710
 
     @Volatile
     private var observerRegistered = false
@@ -85,7 +83,7 @@ object Ios27SystemUiHook {
             }
         }
 
-        for (method in listOf("onFinishInflate", "onNotificationUpdated", "updateBackgroundColors")) {
+        for (method in listOf("onFinishInflate", "onNotificationUpdated", "setPinned", "setHeadsUp")) {
             try {
                 XposedBridge.hookAllMethods(rowClass, method, restyleHook)
             } catch (_: Throwable) {
@@ -93,42 +91,34 @@ object Ios27SystemUiHook {
         }
     }
 
+    private fun isRowHeadsUpPinned(row: ViewGroup): Boolean {
+        return try {
+            val pinned = (XposedHelpers.callMethod(row, "isPinned") as? Boolean) == true
+            val headsUp = (XposedHelpers.callMethod(row, "isHeadsUp") as? Boolean) == true
+            pinned || headsUp
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun styleNotificationRow(row: ViewGroup, ctx: Context) {
         try {
             val density = ctx.resources.displayMetrics.density
-            val radiusDp = ModulePrefs.cornerRadiusDp().toFloat()
-            val slider = ModulePrefs.glassSlider()
             val squircleIcons = ModulePrefs.squircleIcons()
             val hideChevron = ModulePrefs.hideChevron()
             val pillActions = ModulePrefs.pillActions()
-            val specular = ModulePrefs.specularRim()
+            val isHeadsUp = isRowHeadsUpPinned(row)
 
-            // Clip outer row cleanly to iOS 27 24dp continuous radius
-            row.clipToOutline = true
-            row.outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, radiusDp * density)
-                }
+            // Compact iPhone floating banner sizing ONLY while heads-up pinned;
+            // keep 1.0x full native geometry inside Lock Screen & Notification Shade so collapse works 100%!
+            if (isHeadsUp) {
+                if (row.scaleX != 0.94f) row.scaleX = 0.94f
+                if (row.scaleY != 0.94f) row.scaleY = 0.94f
+            } else {
+                if (row.scaleX != 1f) row.scaleX = 1f
+                if (row.scaleY != 1f) row.scaleY = 1f
             }
 
-            // Detect whether this notification card actually uses light text (dark glass) or dark text
-            val detectedDarkSurface = detectDarkSurface(row, ctx)
-
-            // Apply transparent-center iOS 27 specular rim as FOREGROUND (leaves HyperLight GPU blur untouched!)
-            val rimHash = (if (detectedDarkSurface) 1 else 0) * 10000 + slider * 100 +
-                radiusDp.toInt() + (if (specular) 1 else 0)
-            if (row.getTag(TAG_RIM_HASH) != rimHash || row.foreground !is Ios27GlassRimOverlayDrawable) {
-                row.foreground = Ios27GlassRimOverlayDrawable(
-                    density = density,
-                    isDarkSurface = detectedDarkSurface,
-                    sliderLevel = slider,
-                    cornerRadiusDp = radiusDp,
-                    enableSpecularRim = specular
-                )
-                row.setTag(TAG_RIM_HASH, rimHash)
-            }
-
-            // Collect icons first so we NEVER enlarge a small overlay badge on top of a primary icon
             val candidateIcons = mutableListOf<Pair<ImageView, String>>()
 
             val stack = ArrayDeque<View>()
@@ -147,39 +137,53 @@ object Ios27SystemUiHook {
                     v.visibility = View.GONE
                 }
 
-                // 3. Collect icon views for smart single-icon squircle framing
+                // 3. Compact iPhone Heads-Up: hide action button bar while floating, show normally in shade
+                if (resName == "actions_container" || resName == "actions") {
+                    if (isHeadsUp) {
+                        v.visibility = View.GONE
+                    } else if (v.visibility == View.GONE) {
+                        v.visibility = View.VISIBLE
+                    }
+                }
+
+                // 4. Collect primary app icons for smart single-icon squircle framing
                 if (squircleIcons && v is ImageView && v.visibility == View.VISIBLE &&
-                    (resName == "icon" || resName == "app_icon" || resName == "miui_app_icon" || resName == "right_icon")
+                    (resName == "icon" || resName == "app_icon" || resName == "miui_app_icon")
                 ) {
                     candidateIcons.add(v to resName)
                 }
 
-                // 4. Clean iOS 27 typography — preserve HyperLight's adaptive text color!
+                // 5. Clean iOS 27 typography (preserving HyperLight's adaptive text colors!)
                 if (v is TextView) {
                     when (resName) {
                         "title", "header_title" -> {
                             v.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                            v.textSize = 14.5f
+                            v.textSize = if (isHeadsUp) 14f else 14.5f
+                            v.maxLines = 1
+                            v.ellipsize = TextUtils.TruncateAt.END
                         }
                         "text", "big_text", "inbox_text0", "inbox_text1" -> {
-                            // Force crisp regular weight (fixes overly bold body text)
                             v.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                            v.textSize = 13.5f
-                            v.setLineSpacing(1.2f * density, 1.05f)
+                            v.textSize = if (isHeadsUp) 13f else 13.5f
+                            v.setLineSpacing(1.0f * density, 1.04f)
+                            if (isHeadsUp) {
+                                v.maxLines = 2
+                                v.ellipsize = TextUtils.TruncateAt.END
+                            }
                         }
                         "time", "chronometer" -> {
                             v.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                            v.textSize = 12f
+                            v.textSize = 11.5f
                             v.gravity = Gravity.END or Gravity.CENTER_VERTICAL
                         }
                         "app_name_text" -> {
                             v.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                            v.textSize = 12f
+                            v.textSize = 11.5f
                         }
                     }
                 }
 
-                // 5. Adaptive translucent iOS 27 pill action buttons (checks actual text brightness!)
+                // 6. Adaptive translucent iOS 27 pill action buttons (checks actual text luminance)
                 if (pillActions && v is Button && resName.startsWith("action")) {
                     val isLightText = isColorLight(v.currentTextColor)
                     v.background = Ios27ActionPillDrawable(density, lightTextOnDarkPill = isLightText)
@@ -197,12 +201,10 @@ object Ios27SystemUiHook {
                 }
             }
 
-            // Smart squircle icon framing: only clip icons that are actual app icons (>= 24dp),
-            // never upscale tiny overlay badges that cause double-icon overlap!
+            // Smart squircle icon framing: only clip primary icons (>= 24dp), never small badges
             if (squircleIcons && candidateIcons.isNotEmpty()) {
                 val minAppIconPx = (24 * density).toInt()
-                for ((iv, name) in candidateIcons) {
-                    if (name == "right_icon") continue
+                for ((iv, _) in candidateIcons) {
                     val w = iv.layoutParams?.width ?: iv.width
                     val h = iv.layoutParams?.height ?: iv.height
                     if (w >= minAppIconPx && h >= minAppIconPx) {
@@ -226,33 +228,6 @@ object Ios27SystemUiHook {
             }
         } catch (_: Throwable) {
         }
-    }
-
-    /**
-     * Checks actual title/body text luminance inside the notification row so dark-glass
-     * notifications (like HyperLight on Lock Screen/Shade) are detected accurately even
-     * when the system theme is Light Mode.
-     */
-    private fun detectDarkSurface(row: ViewGroup, ctx: Context): Boolean {
-        try {
-            val stack = ArrayDeque<View>()
-            stack.add(row)
-            while (stack.isNotEmpty()) {
-                val v = stack.removeFirst()
-                if (v is TextView && v.visibility == View.VISIBLE && !v.text.isNullOrBlank()) {
-                    val name = safeResName(ctx, v.id)
-                    if (name == "title" || name == "text" || name == "header_title") {
-                        return isColorLight(v.currentTextColor)
-                    }
-                }
-                if (v is ViewGroup) {
-                    for (i in 0 until v.childCount) stack.add(v.getChildAt(i))
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
     }
 
     private fun isColorLight(color: Int): Boolean {
