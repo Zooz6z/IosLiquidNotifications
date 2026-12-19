@@ -11,15 +11,15 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 
 /**
- * Authentic iOS 27 Liquid Glass notification surface:
- * - Continuous 24dp squircle corners
- * - Continuous Clear (0) -> Default (50) -> Tinted (100) optical frost curve
- * - iOS 27 darkened outer edge + brighter inner specular rim highlight
+ * Transparent-center iOS 27 Liquid Glass optical rim overlay.
+ * Preserves HyperLight's real GPU Liquid Glass backdrop blur underneath (ZERO opaque white fill!),
+ * adding only iOS 27's crisp darkened outer separation edge + bright specular inner rim highlight
+ * and an optional subtle tint when the slider is pushed toward Tinted.
  */
-class Ios27GlassCardDrawable(
+class Ios27GlassRimOverlayDrawable(
     private val density: Float,
-    private val isDark: Boolean,
-    private val sliderLevel: Int = 50, // 0 = Clear, 50 = Default, 100 = Tinted
+    private val isDarkSurface: Boolean,
+    private val sliderLevel: Int = 50,
     private val cornerRadiusDp: Float = 24f,
     private val enableSpecularRim: Boolean = true
 ) : Drawable() {
@@ -27,84 +27,63 @@ class Ios27GlassCardDrawable(
     private val rect = RectF()
     private val innerRect = RectF()
 
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val outerDarkEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val outerEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * density
+        strokeWidth = 0.9f * density
     }
     private val innerSpecularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.15f * density
+        strokeWidth = 1.1f * density
     }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.width() <= 0 || b.height() <= 0) return
 
-        val inset = 0.6f * density
+        val inset = 0.5f * density
         rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset)
         val radius = (cornerRadiusDp * density).coerceAtMost(rect.height() * 0.48f)
 
-        val t = (sliderLevel.coerceIn(0, 100)) / 100f
-
-        // Base frosted glass body calibrated to iOS 27 Clear -> Default -> Tinted range
-        val fillColor = if (isDark) {
-            // Dark mode: 0 -> 0x721C1E26, 50 -> 0xAD1E2028, 100 -> 0xE61C1D24
-            val alpha = (114 + (t * 116)).toInt().coerceIn(90, 235)
-            Color.argb(alpha, 28, 30, 38)
-        } else {
-            // Light mode: 0 -> 0x8CF6F8FC, 50 -> 0xCCF7F9FC, 100 -> 0xF2FFFFFF
-            val alpha = (140 + (t * 102)).toInt().coerceIn(120, 244)
-            Color.argb(alpha, 248, 250, 253)
+        // Only apply a subtle extra translucent veil if slider > 55 (Tinted end),
+        // keeping 0..55 completely transparent so HyperLight's real GPU blur shines 100% through.
+        val extraTint = ((sliderLevel - 55).coerceAtLeast(0)) / 45f
+        if (extraTint > 0.01f) {
+            val alpha = (extraTint * 78f).toInt().coerceIn(0, 82)
+            tintPaint.color = if (isDarkSurface) {
+                Color.argb(alpha, 16, 18, 26)
+            } else {
+                Color.argb(alpha, 245, 248, 252)
+            }
+            canvas.drawRoundRect(rect, radius, radius, tintPaint)
         }
-        fillPaint.color = fillColor
-        canvas.drawRoundRect(rect, radius, radius, fillPaint)
-
-        // Subtle optical depth sheen (top-left brighter refraction, bottom-right calmer)
-        val sheenTopAlpha = if (isDark) (34 - t * 14).toInt().coerceIn(12, 40) else (88 - t * 30).toInt().coerceIn(36, 95)
-        val sheenMidAlpha = if (isDark) 6 else 18
-        val sheenBottomAlpha = if (isDark) 14 else 10
-        sheenPaint.shader = LinearGradient(
-            rect.left, rect.top, rect.right, rect.bottom,
-            intArrayOf(
-                Color.argb(sheenTopAlpha, 255, 255, 255),
-                Color.argb(sheenMidAlpha, 255, 255, 255),
-                if (isDark) Color.argb(sheenBottomAlpha, 0, 0, 0) else Color.argb(sheenBottomAlpha, 210, 224, 245)
-            ),
-            floatArrayOf(0f, 0.48f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rect, radius, radius, sheenPaint)
 
         if (enableSpecularRim) {
-            // iOS 27 darkened outer separation edge
-            outerDarkEdgePaint.color = if (isDark) {
-                Color.argb(110, 0, 0, 0)
+            // Subtle darkened outer edge (iOS 27 layer separation)
+            outerEdgePaint.color = if (isDarkSurface) {
+                Color.argb(95, 0, 0, 0)
             } else {
-                Color.argb(42, 15, 23, 42)
+                Color.argb(34, 15, 23, 42)
             }
-            canvas.drawRoundRect(rect, radius, radius, outerDarkEdgePaint)
+            canvas.drawRoundRect(rect, radius, radius, outerEdgePaint)
 
-            // iOS 27 bright inner specular rim highlight
-            val innerInset = 1.35f * density
+            // Crisp iOS 27 specular rim highlight (top-left bright -> middle soft -> bottom-right sheen)
+            val innerInset = 1.2f * density
             innerRect.set(
                 b.left + innerInset,
                 b.top + innerInset,
                 b.right - innerInset,
                 b.bottom - innerInset
             )
-            val innerRadius = (radius - 0.8f * density).coerceAtLeast(4f)
+            val innerRadius = (radius - 0.7f * density).coerceAtLeast(4f)
             innerSpecularPaint.shader = LinearGradient(
                 innerRect.left, innerRect.top, innerRect.right, innerRect.bottom,
                 intArrayOf(
-                    if (isDark) Color.argb(128, 255, 255, 255) else Color.argb(225, 255, 255, 255),
-                    if (isDark) Color.argb(28, 255, 255, 255) else Color.argb(85, 255, 255, 255),
-                    if (isDark) Color.argb(72, 255, 255, 255) else Color.argb(165, 255, 255, 255)
+                    if (isDarkSurface) Color.argb(120, 255, 255, 255) else Color.argb(190, 255, 255, 255),
+                    if (isDarkSurface) Color.argb(24, 255, 255, 255) else Color.argb(50, 255, 255, 255),
+                    if (isDarkSurface) Color.argb(68, 255, 255, 255) else Color.argb(125, 255, 255, 255)
                 ),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
@@ -113,33 +92,26 @@ class Ios27GlassCardDrawable(
         }
     }
 
-    override fun setAlpha(alpha: Int) {
-        fillPaint.alpha = alpha
-        invalidateSelf()
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        fillPaint.colorFilter = colorFilter
-        invalidateSelf()
-    }
-
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 /**
- * Translucent iOS 27 Liquid Glass pill for expanded notification action buttons.
+ * Adaptive translucent iOS 27 Liquid Glass pill for expanded notification action buttons.
+ * Matches the button's actual text luminance so text is NEVER invisible.
  */
 class Ios27ActionPillDrawable(
     private val density: Float,
-    private val isDark: Boolean
+    private val lightTextOnDarkPill: Boolean
 ) : Drawable() {
 
     private val rect = RectF()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 0.9f * density
+        strokeWidth = 0.85f * density
     }
 
     override fun draw(canvas: Canvas) {
@@ -149,8 +121,13 @@ class Ios27ActionPillDrawable(
         rect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset)
         val radius = rect.height() * 0.5f
 
-        fillPaint.color = if (isDark) Color.argb(58, 255, 255, 255) else Color.argb(30, 15, 23, 42)
-        rimPaint.color = if (isDark) Color.argb(72, 255, 255, 255) else Color.argb(46, 255, 255, 255)
+        if (lightTextOnDarkPill) {
+            fillPaint.color = Color.argb(46, 255, 255, 255)
+            rimPaint.color = Color.argb(72, 255, 255, 255)
+        } else {
+            fillPaint.color = Color.argb(26, 15, 23, 42)
+            rimPaint.color = Color.argb(42, 15, 23, 42)
+        }
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
         canvas.drawRoundRect(rect, radius, radius, rimPaint)
     }
@@ -213,7 +190,6 @@ class Ios27SettingsPreviewDrawable(
             b.bottom - ringGap
         )
 
-        // Match HyperOS blue-sky preview gradient
         bgPaint.shader = LinearGradient(
             cardRect.left, cardRect.top, cardRect.left, cardRect.bottom,
             intArrayOf(
@@ -230,7 +206,6 @@ class Ios27SettingsPreviewDrawable(
         val h = cardRect.height()
         val padH = w * 0.08f
 
-        // 1st iOS 27 Liquid Glass notification mockup
         val n1Top = cardRect.top + h * 0.20f
         val n1Height = h * 0.25f
         drawMiniIosNotification(
@@ -242,7 +217,6 @@ class Ios27SettingsPreviewDrawable(
             twoLines = false
         )
 
-        // Stacked depth peek behind 2nd notification (classic iOS 27 stack)
         val n2Top = n1Top + n1Height + h * 0.07f
         val n2Height = h * 0.27f
         glassFillPaint.color = Color.argb(56, 255, 255, 255)
@@ -254,7 +228,6 @@ class Ios27SettingsPreviewDrawable(
         )
         canvas.drawRoundRect(glassRect, 8f * density, 8f * density, glassFillPaint)
 
-        // 2nd iOS 27 Liquid Glass notification mockup
         drawMiniIosNotification(
             canvas,
             cardRect.left + padH,
@@ -277,7 +250,6 @@ class Ios27SettingsPreviewDrawable(
         val r = h * 0.36f
         glassRect.set(left, top, right, bottom)
 
-        // Frosted Liquid Glass fill + bright specular rim
         glassFillPaint.color = Color.argb(92, 255, 255, 255)
         canvas.drawRoundRect(glassRect, r, r, glassFillPaint)
 
@@ -293,7 +265,6 @@ class Ios27SettingsPreviewDrawable(
         )
         canvas.drawRoundRect(glassRect, r, r, glassRimPaint)
 
-        // Left iOS squircle app icon
         val iconSize = h * 0.58f
         val iconLeft = left + h * 0.22f
         val iconTop = top + (h - iconSize) * 0.5f
@@ -301,7 +272,6 @@ class Ios27SettingsPreviewDrawable(
         contentPaint.color = Color.argb(175, 255, 255, 255)
         canvas.drawRoundRect(iconRect, iconSize * 0.28f, iconSize * 0.28f, contentPaint)
 
-        // Bold title pill + top-right timestamp dot (NO Android expand chevron!)
         val textLeft = iconRect.right + h * 0.18f
         val textRight = right - h * 0.24f
         val textW = (textRight - textLeft).coerceAtLeast(10f)
@@ -312,13 +282,11 @@ class Ios27SettingsPreviewDrawable(
         barRect.set(textLeft, titleTop, textLeft + textW * 0.46f, titleTop + barH)
         canvas.drawRoundRect(barRect, barH * 0.5f, barH * 0.5f, contentPaint)
 
-        // Top-right timestamp capsule
         val tsW = (textW * 0.16f).coerceAtLeast(6f * density)
         contentPaint.color = Color.argb(145, 255, 255, 255)
         barRect.set(textRight - tsW, titleTop + barH * 0.1f, textRight, titleTop + barH * 0.9f)
         canvas.drawRoundRect(barRect, barH * 0.5f, barH * 0.5f, contentPaint)
 
-        // Message body lines
         val body1Top = titleTop + barH + h * 0.14f
         contentPaint.color = Color.argb(165, 255, 255, 255)
         barRect.set(textLeft, body1Top, textLeft + textW * 0.90f, body1Top + barH * 0.85f)
